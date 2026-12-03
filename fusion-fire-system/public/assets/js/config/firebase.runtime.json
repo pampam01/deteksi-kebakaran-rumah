@@ -1,0 +1,11 @@
+{
+  "apiKey": "AIzaSyC8zGMetqv11mbmmsFZvEZYgV1205IGLiM",
+  "authDomain": "fusion-fire-prod.firebaseapp.com",
+  "databaseURL": "https://fusion-fire-prod-default-rtdb.asia-southeast1.firebasedatabase.app",
+  "projectId": "fusion-fire-prod",
+  "storageBucket": "fusion-fire-prod.firebasestorage.app",
+  "messagingSenderId": "51863492445",
+  "appId": "1:51863492445:web:c8a70c5428f222aa897ab4",
+  "measurementId": "G-3S805KYB30",
+  "useEmulator": false
+}

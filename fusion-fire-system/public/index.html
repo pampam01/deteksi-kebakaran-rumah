@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Masuk — FUSION Fire Detection System</title>
+  <link rel="icon" href="/assets/icons/fusion-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/css/theme.css">
+  <link rel="stylesheet" href="/assets/css/base.css">
+  <link rel="stylesheet" href="/assets/css/layout.css">
+  <link rel="stylesheet" href="/assets/css/components.css">
+  <link rel="stylesheet" href="/assets/css/responsive.css">
+</head>
+<body>
+  <main class="login-shell">
+    <section class="login-chassis" aria-labelledby="login-heading">
+      <header class="login-brand">
+        <div class="login-brand-mark" aria-hidden="true">
+          <img src="/assets/icons/fusion-mark.svg" alt="" width="28" height="28">
+        </div>
+        <div>
+          <h1 id="login-heading">FUSION</h1>
+          <p>Sistem Deteksi Kebakaran Multi-Sensor ESP32</p>
+        </div>
+      </header>
+
+      <form id="login-form" novalidate>
+        <div class="field" style="margin-bottom: 14px;">
+          <label for="username">Username</label>
+          <input
+            id="username"
+            name="username"
+            type="text"
+            class="input"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+            placeholder="Masukkan username"
+            required
+          >
+        </div>
+
+        <div class="field" style="margin-bottom: 16px;">
+          <label for="password">Password</label>
+          <div class="input-password-wrap">
+            <input
+              id="password"
+              name="password"
+              type="password"
+              class="input"
+              autocomplete="current-password"
+              placeholder="Masukkan password"
+              required
+            >
+            <button
+              type="button"
+              id="toggle-password"
+              class="input-icon-btn"
+              aria-label="Tampilkan atau sembunyikan password"
+              aria-pressed="false"
+            >
+              <svg id="eye-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="login-error" class="form-error hidden" role="alert" style="margin-bottom: 14px;"></div>
+
+        <button type="submit" id="login-submit" class="btn btn-primary" style="width: 100%;">
+          Masuk
+        </button>
+      </form>
+
+      <footer class="login-footer-meta">
+        <span>Prototipe Penelitian — Muhammad Efriadi (8030230015)</span>
+        <span id="auth-env-badge" class="tabular">WIB (Asia/Jakarta)</span>
+      </footer>
+    </section>
+  </main>
+
+  <script type="module" src="/assets/js/login.js"></script>
+</body>
+</html>

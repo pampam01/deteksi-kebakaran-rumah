@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.local
+.env.*.local
+.vercel/
+firebase-debug.log
+database-debug.log
+ui-debug.log
+firmware/**/secrets.h
+akun-login.txt
+.DS_Store
+Thumbs.db
+coverage/
+scratch/

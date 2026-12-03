@@ -1,0 +1,35 @@
+{
+  "devices": {
+    "esp32-001": {
+      "metadata": {
+        "deviceId": "esp32-001",
+        "label": "Node Ruang Dapur / Utama",
+        "location": "Dapur Rumah Uji",
+        "board": "ESP32 DevKit V1",
+        "configVersion": "calibration-v1",
+        "isSimulator": false,
+        "thresholds": {
+          "mq2On": 1600,
+          "mq2Off": 1200,
+          "tempOn": 45.0,
+          "tempOff": 38.0,
+          "flameActiveLevel": "LOW",
+          "checkDurationMs": 3000,
+          "alarmReleaseDurationMs": 5000,
+          "sampleIntervalMs": 500,
+          "liveUpdateIntervalMs": 2000,
+          "historyIntervalMs": 60000
+        }
+      }
+    }
+  },
+  "settings": {
+    "retention": {
+      "operationalHistoryDays": 7,
+      "auditLogsDays": 30,
+      "maxExperimentSamples": 50000,
+      "maxStorageBytes": 104857600,
+      "warningThresholdRatio": 0.8
+    }
+  }
+}

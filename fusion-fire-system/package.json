@@ -1,0 +1,30 @@
+{
+  "name": "fusion-fire-system",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "FUSION - ESP32 Multi-Sensor Fire Detection & Fusion System (Muhammad Efriadi, 8030230015, Universitas Dinamika Bangsa Jambi)",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "node scripts/dev-server.js",
+    "vendor:sync": "node scripts/sync-vendor.js",
+    "bootstrap-admin": "node scripts/bootstrap-admin.js",
+    "register-device": "node scripts/register-device.js",
+    "simulator": "node scripts/simulator.js",
+    "test": "node --test tests/unit/*.test.js",
+    "test:emulator": "firebase emulators:exec --only auth --project demo-fusion-fire \"node scripts/run-emulator-tests.js\"",
+    "test:all": "npm test && npm run test:emulator"
+  },
+  "dependencies": {
+    "chart.js": "4.6.2",
+    "firebase": "13.4.0",
+    "firebase-admin": "14.5.1",
+    "jspdf": "4.2.1",
+    "jspdf-autotable": "5.0.9"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.1"
+  }
+}

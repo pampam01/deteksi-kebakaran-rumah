@@ -1,0 +1,95 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "devices": {
+      "$deviceId": {
+        "live": {
+          ".read": "auth != null && auth.token.active === true && (auth.token.role === 'ADMIN' || auth.token.role === 'USER') && root.child('users').child(auth.uid).child('active').val() === true",
+          ".write": "auth != null && auth.token.device === true && auth.token.deviceId === $deviceId",
+          ".validate": "newData.hasChildren(['deviceId', 'temperature', 'humidity', 'mq2', 'flame', 'status', 'buzzer', 'sensorValid', 'decisions', 'timestamp', 'sequence', 'configVersion']) && newData.child('deviceId').val() === $deviceId && newData.child('temperature').isNumber() && newData.child('temperature').val() >= -50 && newData.child('temperature').val() <= 200 && newData.child('humidity').isNumber() && newData.child('humidity').val() >= 0 && newData.child('humidity').val() <= 100 && newData.child('mq2').isNumber() && newData.child('mq2').val() >= 0 && newData.child('mq2').val() <= 4095 && newData.child('flame').isBoolean() && newData.child('buzzer').isBoolean() && (newData.child('status').val() === 'NORMAL' || newData.child('status').val() === 'CHECKING' || newData.child('status').val() === 'ALARM') && newData.child('timestamp').isNumber() && newData.child('sequence').isNumber() && newData.child('sequence').val() >= 0 && newData.child('configVersion').isString() && newData.child('configVersion').val().length <= 64",
+          "sensorValid": {
+            ".validate": "newData.hasChildren(['mq2', 'dht22', 'flame']) && newData.child('mq2').isBoolean() && newData.child('dht22').isBoolean() && newData.child('flame').isBoolean()"
+          },
+          "decisions": {
+            ".validate": "newData.hasChildren(['mq2', 'temperature', 'flame', 'or', 'fusion']) && newData.child('mq2').isBoolean() && newData.child('temperature').isBoolean() && newData.child('flame').isBoolean() && newData.child('or').isBoolean() && newData.child('fusion').isBoolean()"
+          }
+        },
+        "heartbeat": {
+          ".read": "auth != null && auth.token.active === true && (auth.token.role === 'ADMIN' || auth.token.role === 'USER') && root.child('users').child(auth.uid).child('active').val() === true",
+          ".write": "auth != null && auth.token.device === true && auth.token.deviceId === $deviceId",
+          ".validate": "newData.hasChildren(['deviceId', 'lastSeen', 'ntpSynced', 'configVersion']) && newData.child('deviceId').val() === $deviceId && newData.child('lastSeen').isNumber() && newData.child('ntpSynced').isBoolean() && newData.child('configVersion').isString() && newData.child('configVersion').val().length <= 64"
+        },
+        "metadata": {
+          ".read": "auth != null && auth.token.active === true && (auth.token.role === 'ADMIN' || auth.token.role === 'USER') && root.child('users').child(auth.uid).child('active').val() === true",
+          ".write": "auth != null && ((auth.token.device === true && auth.token.deviceId === $deviceId) || (auth.token.active === true && auth.token.role === 'ADMIN' && root.child('users').child(auth.uid).child('active').val() === true))",
+          ".validate": "newData.hasChildren(['deviceId']) && newData.child('deviceId').val() === $deviceId"
+        },
+        "history": {
+          ".read": "auth != null && auth.token.active === true && (auth.token.role === 'ADMIN' || auth.token.role === 'USER') && root.child('users').child(auth.uid).child('active').val() === true",
+          "$dateKey": {
+            ".indexOn": ["timestamp", "status", "sequence"],
+            "$recordId": {
+              ".write": "auth != null && auth.token.device === true && auth.token.deviceId === $deviceId && $dateKey.matches(/^\\d{4}-\\d{2}-\\d{2}$/)",
+              ".validate": "newData.hasChildren(['deviceId', 'temperature', 'humidity', 'mq2', 'flame', 'status', 'buzzer', 'sensorValid', 'decisions', 'timestamp', 'sequence', 'configVersion']) && newData.child('deviceId').val() === $deviceId && newData.child('temperature').isNumber() && newData.child('humidity').isNumber() && newData.child('mq2').isNumber() && newData.child('mq2').val() >= 0 && newData.child('mq2').val() <= 4095 && newData.child('flame').isBoolean() && newData.child('buzzer').isBoolean() && (newData.child('status').val() === 'NORMAL' || newData.child('status').val() === 'CHECKING' || newData.child('status').val() === 'ALARM') && newData.child('timestamp').isNumber() && newData.child('sequence').isNumber() && newData.child('configVersion').isString() && newData.child('configVersion').val().length <= 64"
+            }
+          }
+        },
+        "events": {
+          ".read": "auth != null && auth.token.active === true && (auth.token.role === 'ADMIN' || auth.token.role === 'USER') && root.child('users').child(auth.uid).child('active').val() === true",
+          "$dateKey": {
+            ".indexOn": ["timestamp", "type", "status"],
+            "$eventId": {
+              ".write": "auth != null && auth.token.device === true && auth.token.deviceId === $deviceId && $dateKey.matches(/^\\d{4}-\\d{2}-\\d{2}$/)",
+              ".validate": "newData.hasChildren(['deviceId', 'type', 'timestamp']) && newData.child('deviceId').val() === $deviceId && newData.child('type').isString() && newData.child('type').val().length <= 48 && newData.child('timestamp').isNumber()"
+            }
+          }
+        }
+      }
+    },
+    "experiments": {
+      ".read": "auth != null && auth.token.active === true && (auth.token.role === 'ADMIN' || auth.token.role === 'USER') && root.child('users').child(auth.uid).child('active').val() === true",
+      "$experimentId": {
+        "metadata": {
+          ".write": "auth != null && auth.token.active === true && auth.token.role === 'ADMIN' && root.child('users').child(auth.uid).child('active').val() === true",
+          ".validate": "newData.hasChildren(['experimentId', 'scenario', 'groundTruthFire', 'status', 'configVersion']) && newData.child('experimentId').val() === $experimentId && newData.child('groundTruthFire').isBoolean() && (newData.child('status').val() === 'RUNNING' || newData.child('status').val() === 'COMPLETED' || newData.child('status').val() === 'INCOMPLETE' || newData.child('status').val() === 'ARCHIVED') && newData.child('scenario').isString() && newData.child('scenario').val().length <= 64 && newData.child('configVersion').isString() && newData.child('configVersion').val().length <= 64"
+        },
+        "samples": {
+          ".indexOn": ["timestamp", "sequence", "status"],
+          "$sampleId": {
+            ".write": "auth != null && auth.token.device === true",
+            ".validate": "newData.hasChildren(['deviceId', 'experimentId', 'sequence', 'timestamp', 'temperature', 'humidity', 'mq2', 'flame', 'status', 'buzzer', 'decisions', 'sensorValid']) && newData.child('experimentId').val() === $experimentId && newData.child('deviceId').val() === auth.token.deviceId && newData.child('sequence').isNumber() && newData.child('timestamp').isNumber() && (newData.child('status').val() === 'NORMAL' || newData.child('status').val() === 'CHECKING' || newData.child('status').val() === 'ALARM')"
+          }
+        },
+        "results": {
+          ".write": "auth != null && auth.token.active === true && auth.token.role === 'ADMIN' && root.child('users').child(auth.uid).child('active').val() === true"
+        }
+      }
+    },
+    "users": {
+      ".read": "auth != null && auth.token.active === true && auth.token.role === 'ADMIN' && root.child('users').child(auth.uid).child('active').val() === true",
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid && auth.token.active === true",
+        ".write": false
+      }
+    },
+    "auditLogs": {
+      ".read": "auth != null && auth.token.active === true && auth.token.role === 'ADMIN' && root.child('users').child(auth.uid).child('active').val() === true",
+      "$dateKey": {
+        ".indexOn": ["timestamp", "actorUid", "action"],
+        ".write": false
+      }
+    },
+    "settings": {
+      "retention": {
+        ".read": "auth != null && auth.token.active === true && (auth.token.role === 'ADMIN' || auth.token.role === 'USER') && root.child('users').child(auth.uid).child('active').val() === true",
+        ".write": "auth != null && auth.token.active === true && auth.token.role === 'ADMIN' && root.child('users').child(auth.uid).child('active').val() === true",
+        ".validate": "newData.hasChildren(['operationalHistoryDays', 'auditLogsDays', 'maxExperimentSamples', 'maxStorageBytes']) && newData.child('operationalHistoryDays').isNumber() && newData.child('operationalHistoryDays').val() >= 1 && newData.child('operationalHistoryDays').val() <= 365 && newData.child('auditLogsDays').isNumber() && newData.child('auditLogsDays').val() >= 1 && newData.child('auditLogsDays').val() <= 365 && newData.child('maxExperimentSamples').isNumber() && newData.child('maxExperimentSamples').val() >= 100 && newData.child('maxStorageBytes').isNumber() && newData.child('maxStorageBytes').val() >= 1024"
+      }
+    },
+    "rateLimits": {
+      ".read": false,
+      ".write": false
+    }
+  }
+}
