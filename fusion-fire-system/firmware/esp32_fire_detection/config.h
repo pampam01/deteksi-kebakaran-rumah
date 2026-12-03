@@ -10,7 +10,7 @@
 // Frozen identifier for research traceability
 #define DEVICE_ID "esp32-001"
 #define CONFIG_VERSION "calibration-v1"
-#define FUSION_FW_VERSION "v2.2-realtime"
+#define FUSION_FW_VERSION "v2.3-fast-keepalive"
 
 // Hardware Pinout (ESP32 DevKit V1 - ADC1 only for Wi-Fi compatibility)
 #define PIN_MQ2_ADC        32    // ADC1_CH4 (safe during Wi-Fi TX; use divider if 5V AO > 3.3V)
@@ -49,17 +49,19 @@
 // Non-blocking Loop & Change-Driven Telemetry Intervals
 #define SAMPLE_INTERVAL_MS              100UL
 #define DHT_MIN_READ_INTERVAL_MS        2000UL
-#define LIVE_MIN_CHANGE_INTERVAL_MS     250UL   // Max 4 updates/sec on continuous analog swings
+#define LIVE_MIN_CHANGE_INTERVAL_MS     150UL   // Stream fast changes cleanly without flooding
 #define LIVE_IDLE_HEARTBEAT_INTERVAL_MS 30000UL // Idle refresh if no sensor changed for 30s
 #define HISTORY_INTERVAL_MS             60000UL
-#define HEARTBEAT_INTERVAL_MS           15000UL
-#define EXPERIMENT_POLL_INTERVAL_MS     20000UL
+#define HEARTBEAT_INTERVAL_MS           20000UL
+#define EXPERIMENT_POLL_INTERVAL_MS     30000UL
 #define EXPERIMENT_SAMPLE_INTERVAL_MS   1000UL
 #define NON_CRITICAL_EVENT_LIMIT_MS     10000UL
 
-// Delta thresholds for change-driven live telemetry (reduces traffic & speeds up response)
-#define MQ2_SEND_DELTA                  25
-#define FLAME_SEND_DELTA                40
+// Delta thresholds for change-driven live telemetry
+#define MQ2_SEND_DELTA                  30
+#define FLAME_SEND_DELTA                50
+#define MQ2_URGENT_DELTA                100   // Bypass cooldown on sharp gas rise/drop
+#define FLAME_URGENT_DELTA              150   // Bypass cooldown on sharp flame rise/drop
 #define TEMP_SEND_DELTA                 0.4f
 #define HUM_SEND_DELTA                  2.0f
 

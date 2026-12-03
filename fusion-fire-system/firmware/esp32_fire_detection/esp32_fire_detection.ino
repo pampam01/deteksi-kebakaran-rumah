@@ -63,7 +63,7 @@ static void buildTelemetryJson(
   if (expId && expId[0] != '\0') {
     snprintf(
         outBuf, outSize,
-        "{\"deviceId\":\"%s\",\"experimentId\":\"%s\",\"temperature\":%.2f,\"humidity\":%.2f,"
+        "{\"deviceId\":\"%s\",\"experimentId\":\"%s\",\"temperature\":%.1f,\"humidity\":%.1f,"
         "\"mq2\":%d,\"flameAdc\":%d,\"flame\":%s,\"status\":\"%s\",\"buzzer\":%s,"
         "\"sensorValid\":{\"mq2\":%s,\"dht22\":%s,\"flame\":%s},"
         "\"decisions\":{\"mq2\":%s,\"temperature\":%s,\"flame\":%s,\"or\":%s,\"fusion\":%s},"
@@ -88,7 +88,7 @@ static void buildTelemetryJson(
   } else {
     snprintf(
         outBuf, outSize,
-        "{\"deviceId\":\"%s\",\"temperature\":%.2f,\"humidity\":%.2f,"
+        "{\"deviceId\":\"%s\",\"temperature\":%.1f,\"humidity\":%.1f,"
         "\"mq2\":%d,\"flameAdc\":%d,\"flame\":%s,\"status\":\"%s\",\"buzzer\":%s,"
         "\"sensorValid\":{\"mq2\":%s,\"dht22\":%s,\"flame\":%s},"
         "\"decisions\":{\"mq2\":%s,\"temperature\":%s,\"flame\":%s,\"or\":%s,\"fusion\":%s},"
@@ -144,7 +144,10 @@ void loop() {
   uint64_t epochMs = networkGetEpochMs();
   bool ntpOk = networkIsNtpSynced() && epochMs > 0;
 
-  // Detect discrete state/alarm transitions vs continuous analog value changes
+  // Detect discrete state transitions & sharp value jumps vs minor settling deltas
+  int mq2Diff = abs(snap.mq2Adc - lastSentMq2Adc);
+  int flameDiff = abs(snap.flameAdc - lastSentFlameAdc);
+
   bool criticalChange = fusion.stateChanged || fusion.faultChanged;
   bool urgentChange = !hasSentLiveOnce ||
                       criticalChange ||
@@ -153,11 +156,13 @@ void loop() {
                       (snap.flameDetected != lastSentFlameDetected) ||
                       (fusion.buzzerActive != lastSentBuzzer) ||
                       (fusion.decisions.mq2 != lastSentMq2Decision) ||
-                      (fusion.decisions.temperature != lastSentTempDecision);
+                      (fusion.decisions.temperature != lastSentTempDecision) ||
+                      (mq2Diff >= MQ2_URGENT_DELTA) ||
+                      (flameDiff >= FLAME_URGENT_DELTA);
 
   bool analogChanged =
-      (abs(snap.mq2Adc - lastSentMq2Adc) >= MQ2_SEND_DELTA) ||
-      (abs(snap.flameAdc - lastSentFlameAdc) >= FLAME_SEND_DELTA) ||
+      (mq2Diff >= MQ2_SEND_DELTA) ||
+      (flameDiff >= FLAME_SEND_DELTA) ||
       (snap.dht22Valid && (isnan(lastSentTemp) || fabsf(snap.temperature - lastSentTemp) >= TEMP_SEND_DELTA)) ||
       (snap.dht22Valid && (isnan(lastSentHum) || fabsf(snap.humidity - lastSentHum) >= HUM_SEND_DELTA));
 

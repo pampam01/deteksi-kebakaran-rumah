@@ -4,6 +4,9 @@ import { store } from '../core/store.js';
 
 const STALE_THRESHOLD_MS = 22000;
 const OFFLINE_THRESHOLD_MS = 45000;
+const FAST_POLL_VISIBLE_MS = 250;
+const FAST_POLL_HIDDEN_MS = 1500;
+const REST_FETCH_TIMEOUT_MS = 2500;
 
 class RealtimeService {
   constructor() {
@@ -11,20 +14,26 @@ class RealtimeService {
     this.deviceUnsubs = [];
     this.liveEventSource = null;
     this.sseReconnectTimer = null;
+    this.fastPollTimer = null;
+    this.fastPollAbort = null;
     this.heartbeatTimer = null;
     this.activeDeviceId = null;
     this.started = false;
 
     this.sdkConnected = false;
     this.sseConnected = false;
+    this.restConnected = false;
     this.lastLiveSignature = '';
     this.lastLiveTs = 0;
     this.lastLiveSeq = -1;
     this.lastLiveReceivedMs = 0;
+    this.lastHbRestFetchMs = 0;
   }
 
   syncFirebaseConnectedState() {
-    store.setState({ firebaseConnected: Boolean(this.sdkConnected || this.sseConnected) });
+    store.setState({
+      firebaseConnected: Boolean(this.sdkConnected || this.sseConnected || this.restConnected)
+    });
   }
 
   handleIncomingLive(live) {
@@ -42,7 +51,7 @@ class RealtimeService {
       return;
     }
 
-    // Ignore out-of-order stale frame from secondary transport unless device rebooted (sequence reset)
+    // Ignore stale out-of-order frame from secondary transport unless device rebooted (sequence reset)
     const likelyReboot = seq >= 0 && seq <= 5 && this.lastLiveSeq > 10;
     if (!likelyReboot && this.lastLiveTs > 0 && ts > 0 && ts + 1500 < this.lastLiveTs) {
       return;
@@ -102,7 +111,6 @@ class RealtimeService {
           } else if (parsed && parsed.path === '/' && parsed.data === null) {
             store.setState({ live: null });
           } else if (parsed && parsed.path && parsed.data !== undefined) {
-            // Merge partial path updates (rare for PUT overwrites)
             const current = store.getState().live ? { ...store.getState().live } : {};
             const seg = String(parsed.path).replace(/^\/+/, '');
             if (seg && !seg.includes('/')) {
@@ -170,6 +178,100 @@ class RealtimeService {
     this.sseConnected = false;
   }
 
+  startFastRestLoop(deviceId) {
+    this.stopFastRestLoop();
+
+    const runCycle = async () => {
+      if (!this.started || this.activeDeviceId !== deviceId) return;
+
+      let clients;
+      try {
+        clients = await getFirebaseClients();
+      } catch {
+        this.scheduleNextFastPoll(deviceId, runCycle, 1500);
+        return;
+      }
+
+      const { auth, config, isEmulator } = clients;
+      if (isEmulator || !config?.databaseURL || !auth?.currentUser) {
+        this.scheduleNextFastPoll(deviceId, runCycle, 1500);
+        return;
+      }
+
+      const controller = new window.AbortController();
+      this.fastPollAbort = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), REST_FETCH_TIMEOUT_MS);
+
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        const baseUrl = String(config.databaseURL).replace(/\/+$/, '');
+        const liveUrl = `${baseUrl}/devices/${encodeURIComponent(deviceId)}/live.json?auth=${encodeURIComponent(idToken)}`;
+        const res = await fetch(liveUrl, { cache: 'no-store', signal: controller.signal });
+
+        if (res.ok && this.activeDeviceId === deviceId) {
+          this.restConnected = true;
+          this.syncFirebaseConnectedState();
+          const data = await res.json();
+          if (data) {
+            this.handleIncomingLive(data);
+          }
+        }
+
+        // Refresh heartbeat every 4s via REST in case SDK WebSocket is blocked
+        const now = Date.now();
+        if (now - this.lastHbRestFetchMs >= 4000 && this.activeDeviceId === deviceId) {
+          this.lastHbRestFetchMs = now;
+          const hbUrl = `${baseUrl}/devices/${encodeURIComponent(deviceId)}/heartbeat.json?auth=${encodeURIComponent(idToken)}`;
+          const hbRes = await fetch(hbUrl, { cache: 'no-store', signal: controller.signal });
+          if (hbRes.ok && this.activeDeviceId === deviceId) {
+            const hb = await hbRes.json();
+            if (hb) {
+              store.setState({ heartbeat: hb });
+              this.evaluateDeviceConnection();
+            }
+          }
+        }
+      } catch {
+        // Transient abort/network blip; retry next cycle
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (this.fastPollAbort === controller) {
+          this.fastPollAbort = null;
+        }
+      }
+
+      const delay = document.visibilityState === 'hidden' ? FAST_POLL_HIDDEN_MS : FAST_POLL_VISIBLE_MS;
+      this.scheduleNextFastPoll(deviceId, runCycle, delay);
+    };
+
+    runCycle();
+  }
+
+  scheduleNextFastPoll(deviceId, fn, delayMs) {
+    if (!this.started || this.activeDeviceId !== deviceId) return;
+    if (this.fastPollTimer) window.clearTimeout(this.fastPollTimer);
+    this.fastPollTimer = window.setTimeout(() => {
+      this.fastPollTimer = null;
+      fn();
+    }, delayMs);
+  }
+
+  stopFastRestLoop() {
+    if (this.fastPollTimer) {
+      window.clearTimeout(this.fastPollTimer);
+      this.fastPollTimer = null;
+    }
+    if (this.fastPollAbort) {
+      try {
+        this.fastPollAbort.abort();
+      } catch {
+        // Ignore abort error
+      }
+      this.fastPollAbort = null;
+    }
+    this.restConnected = false;
+  }
+
   async start(deviceId = 'esp32-001') {
     if (this.started && this.activeDeviceId === deviceId) {
       return;
@@ -214,13 +316,15 @@ class RealtimeService {
     this.lastLiveTs = 0;
     this.lastLiveSeq = -1;
     this.lastLiveReceivedMs = 0;
+    this.lastHbRestFetchMs = 0;
     store.setState({ selectedDeviceId: deviceId });
     store.resetTelemetry();
 
     const { db } = await getFirebaseClients();
 
-    // Fast HTTP/2 REST SSE push stream (~50-150ms latency even when WebSocket lags)
+    // Multi-transport realtime sync: SDK WebSocket + SSE Push + Fast Keep-Alive REST (~250ms)
     this.openLiveSseStream(deviceId);
+    this.startFastRestLoop(deviceId);
 
     const liveUnsub = onValue(ref(db, `devices/${deviceId}/live`), (snap) => {
       const live = snap.val();
@@ -268,6 +372,7 @@ class RealtimeService {
 
   stopDeviceListeners() {
     this.closeLiveSseStream();
+    this.stopFastRestLoop();
     while (this.deviceUnsubs.length > 0) {
       const unsub = this.deviceUnsubs.pop();
       try {
@@ -296,6 +401,7 @@ class RealtimeService {
     this.started = false;
     this.sdkConnected = false;
     this.sseConnected = false;
+    this.restConnected = false;
     store.resetAll();
   }
 }

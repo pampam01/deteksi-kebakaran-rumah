@@ -9,6 +9,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <strings.h>
 #include <time.h>
 
 static SemaphoreHandle_t netMutex = nullptr;
@@ -28,6 +29,9 @@ static char idToken[1600] = {0};
 static char refreshToken[512] = {0};
 static char urlBuf[2048] = {0};
 static char authBodyBuf[640] = {0};
+static char httpReqBuf[2600] = {0};
+static char httpLineBuf[256] = {0};
+static char expRespBuf[128] = {0};
 static char txJsonBuf[512] = {0};
 static char txPathBuf[128] = {0};
 
@@ -40,11 +44,21 @@ static uint32_t tokenObtainedMs = 0;
 static uint32_t tokenExpiresInMs = 0;
 static uint32_t lastAuthAttemptMs = 0;
 static uint32_t lastExperimentPollMs = 0;
+static uint32_t lastLiveSentAtMs = 0;
 static bool firstLiveSentLogged = false;
 static bool ntpConfigured = false;
 
-// Persistent Keep-Alive TLS client exclusively for Firebase RTDB host
+// Persistent HTTP/1.1 Keep-Alive TLS client exclusively for Firebase RTDB host
 static WiFiClientSecure* rtdbClient = nullptr;
+
+static bool containsIgnoreCase(const char* haystack, const char* needle) {
+  if (!haystack || !needle || !*needle) return false;
+  size_t nLen = strlen(needle);
+  for (const char* p = haystack; *p; p++) {
+    if (strncasecmp(p, needle, nLen) == 0) return true;
+  }
+  return false;
+}
 
 static bool extractJsonStringField(const char* json, const char* fieldName, char* outBuf, size_t outSize) {
   if (!json || !fieldName || !outBuf || outSize == 0) return false;
@@ -69,7 +83,7 @@ static bool extractJsonStringField(const char* json, const char* fieldName, char
 static bool signInDevice(uint32_t nowMs) {
   if (WiFi.status() != WL_CONNECTED) return false;
 
-  // Release RTDB TLS socket briefly during rare login so only one mbedTLS session uses heap
+  // Release RTDB socket briefly during login so only one mbedTLS session uses heap
   if (rtdbClient) rtdbClient->stop();
 
   WiFiClientSecure authClient;
@@ -186,55 +200,215 @@ static bool ensureValidToken(uint32_t nowMs) {
   return refreshDeviceToken(nowMs);
 }
 
-static bool firebasePutSilent(const char* dbPath, const char* jsonPayload) {
+static bool readHttpLine(WiFiClientSecure& client, char* buf, size_t maxLen, uint32_t startMs) {
+  size_t idx = 0;
+  while ((uint32_t)(millis() - startMs) < HTTP_TIMEOUT_MS) {
+    int avail = client.available();
+    if (avail > 0) {
+      int c = client.read();
+      if (c < 0) continue;
+      if (c == '\r') continue;
+      if (c == '\n') {
+        buf[idx] = '\0';
+        return true;
+      }
+      if (idx + 1 < maxLen) {
+        buf[idx++] = (char)c;
+      }
+    } else {
+      if (!client.connected()) break;
+      vTaskDelay(1);
+    }
+  }
+  buf[idx] = '\0';
+  return false;
+}
+
+static bool drainHttpBytes(WiFiClientSecure& client, long contentLen, char* outBuf, size_t outSize, uint32_t startMs) {
+  if (outBuf && outSize > 0) outBuf[0] = '\0';
+  long received = 0;
+  size_t outIdx = 0;
+
+  while (received < contentLen && (uint32_t)(millis() - startMs) < HTTP_TIMEOUT_MS) {
+    int avail = client.available();
+    if (avail > 0) {
+      uint8_t tmp[128];
+      long remaining = contentLen - received;
+      size_t toRead = (remaining < (long)sizeof(tmp)) ? (size_t)remaining : sizeof(tmp);
+      int n = client.read(tmp, toRead);
+      if (n > 0) {
+        if (outBuf && outSize > 1) {
+          size_t copyLen = (size_t)n;
+          if (outIdx + copyLen >= outSize) {
+            copyLen = (outSize - 1) - outIdx;
+          }
+          if (copyLen > 0) {
+            memcpy(outBuf + outIdx, tmp, copyLen);
+            outIdx += copyLen;
+          }
+        }
+        received += n;
+      }
+    } else {
+      if (!client.connected()) break;
+      vTaskDelay(1);
+    }
+  }
+  if (outBuf && outSize > 0) outBuf[outIdx] = '\0';
+  return (received >= contentLen);
+}
+
+static int rtdbKeepAliveRequest(
+    const char* method,
+    const char* dbPath,
+    const char* extraQuery,
+    const char* jsonBody,
+    char* outBody,
+    size_t outBodySize,
+    bool* outWasReused,
+    uint32_t* outElapsedMs) {
+  uint32_t startMs = millis();
+  bool reused = (rtdbClient && rtdbClient->connected());
+  if (outWasReused) *outWasReused = reused;
+
+  if (!reused) {
+    if (rtdbClient) rtdbClient->stop();
+    if (!rtdbClient || !rtdbClient->connect(FIREBASE_RTDB_HOST, 443)) {
+      if (outElapsedMs) *outElapsedMs = millis() - startMs;
+      return -1;
+    }
+    rtdbClient->setNoDelay(true);
+  }
+
+  size_t bodyLen = jsonBody ? strlen(jsonBody) : 0;
+  int reqLen = 0;
+  if (jsonBody) {
+    reqLen = snprintf(
+        httpReqBuf, sizeof(httpReqBuf),
+        "%s /%s.json?auth=%s%s HTTP/1.1\r\n"
+        "Host: %s\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: %u\r\n"
+        "Connection: keep-alive\r\n\r\n%s",
+        method, dbPath, idToken, extraQuery ? extraQuery : "",
+        FIREBASE_RTDB_HOST, (unsigned int)bodyLen, jsonBody);
+  } else {
+    reqLen = snprintf(
+        httpReqBuf, sizeof(httpReqBuf),
+        "%s /%s.json?auth=%s%s HTTP/1.1\r\n"
+        "Host: %s\r\n"
+        "Connection: keep-alive\r\n\r\n",
+        method, dbPath, idToken, extraQuery ? extraQuery : "",
+        FIREBASE_RTDB_HOST);
+  }
+
+  if (reqLen <= 0 || (size_t)reqLen >= sizeof(httpReqBuf)) {
+    rtdbClient->stop();
+    if (outElapsedMs) *outElapsedMs = millis() - startMs;
+    return -2;
+  }
+
+  // Write request in one contiguous TCP burst (TCP_NODELAY enabled)
+  size_t totalSent = 0;
+  while (totalSent < (size_t)reqLen) {
+    size_t chunk = rtdbClient->write((const uint8_t*)httpReqBuf + totalSent, (size_t)reqLen - totalSent);
+    if (chunk == 0) {
+      rtdbClient->stop();
+      if (outElapsedMs) *outElapsedMs = millis() - startMs;
+      return -3;
+    }
+    totalSent += chunk;
+  }
+
+  // Read HTTP status line
+  if (!readHttpLine(*rtdbClient, httpLineBuf, sizeof(httpLineBuf), startMs) ||
+      strncmp(httpLineBuf, "HTTP/", 5) != 0) {
+    rtdbClient->stop();
+    if (outElapsedMs) *outElapsedMs = millis() - startMs;
+    return -11;
+  }
+
+  const char* sp = strchr(httpLineBuf, ' ');
+  int statusCode = sp ? atoi(sp + 1) : -7;
+
+  long contentLen = -1;
+  bool serverClose = false;
+  bool isChunked = false;
+
+  // Read response headers
+  while (true) {
+    if (!readHttpLine(*rtdbClient, httpLineBuf, sizeof(httpLineBuf), startMs)) {
+      rtdbClient->stop();
+      if (outElapsedMs) *outElapsedMs = millis() - startMs;
+      return -11;
+    }
+    if (httpLineBuf[0] == '\0') break;
+    if (strncasecmp(httpLineBuf, "content-length:", 15) == 0) {
+      contentLen = atol(httpLineBuf + 15);
+    } else if (strncasecmp(httpLineBuf, "connection:", 11) == 0 &&
+               containsIgnoreCase(httpLineBuf + 11, "close")) {
+      serverClose = true;
+    } else if (strncasecmp(httpLineBuf, "transfer-encoding:", 18) == 0 &&
+               containsIgnoreCase(httpLineBuf + 18, "chunked")) {
+      isChunked = true;
+    }
+  }
+
+  // Drain response body cleanly so Keep-Alive stream stays aligned
+  if (statusCode == 204 || statusCode == 304) {
+    if (outBody && outBodySize > 0) outBody[0] = '\0';
+  } else if (contentLen > 0) {
+    if (!drainHttpBytes(*rtdbClient, contentLen, outBody, outBodySize, startMs)) {
+      rtdbClient->stop();
+    }
+  } else if (isChunked || serverClose) {
+    // Unknown/chunked framing on non-204 GET/error: close cleanly after reading brief body
+    rtdbClient->stop();
+  }
+
+  if (serverClose) {
+    rtdbClient->stop();
+  }
+
+  if (outElapsedMs) *outElapsedMs = millis() - startMs;
+  return statusCode;
+}
+
+static bool firebasePutSilent(const char* dbPath, const char* jsonPayload, bool isLive) {
   uint32_t nowMs = millis();
   if (WiFi.status() != WL_CONNECTED || !rtdbClient || !ensureValidToken(nowMs)) {
     return false;
   }
 
-  snprintf(urlBuf, sizeof(urlBuf), "https://%s/%s.json?auth=%s&print=silent",
-           FIREBASE_RTDB_HOST, dbPath, idToken);
-
   int code = -1;
-  HTTPClient http;
-  http.setReuse(true);
-  http.setTimeout(HTTP_TIMEOUT_MS);
+  bool wasReused = false;
+  uint32_t elapsedMs = 0;
 
-  // Attempt up to 2 times so an idle Keep-Alive socket closed by server self-heals immediately
   for (int attempt = 0; attempt < 2; attempt++) {
-    if (!http.begin(*rtdbClient, urlBuf)) {
-      rtdbClient->stop();
-      continue;
-    }
-    http.addHeader("Content-Type", "application/json");
-    code = http.PUT((uint8_t*)jsonPayload, strlen(jsonPayload));
-    http.end();
-
+    code = rtdbKeepAliveRequest("PUT", dbPath, "&print=silent", jsonPayload, nullptr, 0, &wasReused, &elapsedMs);
     if (code >= 200 && code < 300) {
+      if (isLive) {
+        lastLiveSentAtMs = millis();
+        if (!firstLiveSentLogged || elapsedMs > 800) {
+          firstLiveSentLogged = true;
+          Serial.printf("[RTDB] LIVE OK %lums (reused=%d) heap=%lu\n",
+                        (unsigned long)elapsedMs, wasReused ? 1 : 0, (unsigned long)ESP.getFreeHeap());
+        }
+      }
       return true;
     }
-
     if (code == 401) {
       idToken[0] = '\0';
       break;
     }
-
-    // Reset stale TLS/TCP socket before immediate retry
     rtdbClient->stop();
     if (code > 0) {
-      // Server returned HTTP 4xx/5xx error (not a stale socket), don't tight-retry
       break;
     }
   }
 
-  Serial.print(F("[RTDB] PUT gagal path="));
-  Serial.print(dbPath);
-  Serial.print(F(" code="));
-  Serial.print(code);
-  Serial.print(F(" ("));
-  Serial.print(http.errorToString(code));
-  Serial.print(F(") heap="));
-  Serial.println(ESP.getFreeHeap());
+  Serial.printf("[RTDB] PUT gagal path=%s code=%d ms=%lu heap=%lu\n",
+                dbPath, code, (unsigned long)elapsedMs, (unsigned long)ESP.getFreeHeap());
   return false;
 }
 
@@ -244,38 +418,31 @@ static void pollActiveExperiment() {
     return;
   }
 
-  snprintf(urlBuf, sizeof(urlBuf),
-           "https://%s/devices/%s/metadata/activeExperimentId.json?auth=%s",
-           FIREBASE_RTDB_HOST, DEVICE_ID, idToken);
+  char expPath[96];
+  snprintf(expPath, sizeof(expPath), "devices/%s/metadata/activeExperimentId", DEVICE_ID);
 
-  HTTPClient http;
-  http.setReuse(true);
-  http.setTimeout(HTTP_TIMEOUT_MS);
-
-  if (!http.begin(*rtdbClient, urlBuf)) {
-    rtdbClient->stop();
-    return;
-  }
-
-  int code = http.GET();
+  bool wasReused = false;
+  uint32_t elapsedMs = 0;
+  int code = rtdbKeepAliveRequest("GET", expPath, "", nullptr, expRespBuf, sizeof(expRespBuf), &wasReused, &elapsedMs);
   if (code == 401) {
     idToken[0] = '\0';
-  } else if (code == 200) {
-    String resp = http.getString();
-    resp.trim();
+    return;
+  }
+  if (code == 200) {
+    size_t len = strlen(expRespBuf);
+    while (len > 0 && (expRespBuf[len - 1] == '\r' || expRespBuf[len - 1] == '\n' || expRespBuf[len - 1] == ' ')) {
+      expRespBuf[--len] = '\0';
+    }
     if (xSemaphoreTake(netMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-      if (resp != "null" && resp.length() >= 3 && resp.startsWith("\"") && resp.endsWith("\"")) {
-        String clean = resp.substring(1, resp.length() - 1);
-        snprintf(cachedActiveExpId, sizeof(cachedActiveExpId), "%s", clean.c_str());
+      if (strcmp(expRespBuf, "null") != 0 && len >= 3 && expRespBuf[0] == '"' && expRespBuf[len - 1] == '"') {
+        expRespBuf[len - 1] = '\0';
+        snprintf(cachedActiveExpId, sizeof(cachedActiveExpId), "%s", expRespBuf + 1);
       } else {
         cachedActiveExpId[0] = '\0';
       }
       xSemaphoreGive(netMutex);
     }
-  } else if (code < 0) {
-    rtdbClient->stop();
   }
-  http.end();
 }
 
 static void maintainWifi(uint32_t nowMs) {
@@ -320,17 +487,17 @@ static void maintainWifi(uint32_t nowMs) {
   }
 }
 
-static bool hasUrgentLivePending() {
-  bool urgent = false;
+static bool hasPendingLiveOrUrgent(bool urgentOnly) {
+  bool flag = false;
   if (xSemaphoreTake(netMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-    urgent = hasPendingLive && pendingLiveUrgent;
+    flag = urgentOnly ? (hasPendingLive && pendingLiveUrgent) : hasPendingLive;
     xSemaphoreGive(netMutex);
   }
-  return urgent;
+  return flag;
 }
 
 static void flushPendingLive() {
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < 4; i++) {
     bool sendLive = false;
     if (xSemaphoreTake(netMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
       if (hasPendingLive) {
@@ -344,10 +511,7 @@ static void flushPendingLive() {
     if (!sendLive) break;
 
     snprintf(txPathBuf, sizeof(txPathBuf), "devices/%s/live", DEVICE_ID);
-    if (firebasePutSilent(txPathBuf, txJsonBuf) && !firstLiveSentLogged) {
-      firstLiveSentLogged = true;
-      Serial.println(F("[RTDB] Live telemetry (Keep-Alive) berhasil terkirim!"));
-    }
+    firebasePutSilent(txPathBuf, txJsonBuf, true);
   }
 }
 
@@ -355,7 +519,6 @@ static void networkTaskFn(void* /*param*/) {
   rtdbClient = new WiFiClientSecure();
   if (rtdbClient) {
     rtdbClient->setCACert(FIREBASE_ROOT_CA);
-    // NetworkClientSecure in ESP32 Core 3.x uses milliseconds for setTimeout
     rtdbClient->setTimeout(HTTP_TIMEOUT_MS);
   }
 
@@ -364,11 +527,14 @@ static void networkTaskFn(void* /*param*/) {
     maintainWifi(nowMs);
 
     if (WiFi.status() == WL_CONNECTED && ensureValidToken(nowMs)) {
-      // 1. Live telemetry always has highest priority (change-driven + Keep-Alive ~100ms)
+      // 1. Live telemetry ALWAYS first priority (raw Keep-Alive PUT ~120-250ms)
       flushPendingLive();
 
-      // 2. Heartbeat (skip if urgent live change arrived so alarm stays sub-second)
-      if (!hasUrgentLivePending()) {
+      // Defer background housekeeping briefly during active sensor changes so socket stays clear for live
+      bool liveQuiet = (uint32_t)(millis() - lastLiveSentAtMs) >= 500UL && !hasPendingLiveOrUrgent(false);
+
+      // 2. Heartbeat (only when live stream isn't actively updating)
+      if (liveQuiet) {
         bool sendHb = false;
         if (xSemaphoreTake(netMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
           if (hasPendingHb) {
@@ -380,12 +546,13 @@ static void networkTaskFn(void* /*param*/) {
         }
         if (sendHb) {
           snprintf(txPathBuf, sizeof(txPathBuf), "devices/%s/heartbeat", DEVICE_ID);
-          firebasePutSilent(txPathBuf, txJsonBuf);
+          firebasePutSilent(txPathBuf, txJsonBuf, false);
+          flushPendingLive();
         }
       }
 
-      // 3. Flush queued history/event/experiment items (one at a time, preemptible by urgent live)
-      if (!hasUrgentLivePending()) {
+      // 3. Flush queued history/event/experiment items when no urgent live change is waiting
+      if (!hasPendingLiveOrUrgent(true)) {
         QueuedWrite qItem;
         bool hasQueued = false;
         if (xSemaphoreTake(netMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -393,25 +560,25 @@ static void networkTaskFn(void* /*param*/) {
           xSemaphoreGive(netMutex);
         }
         if (hasQueued) {
-          if (firebasePutSilent(qItem.path, qItem.json)) {
+          if (firebasePutSilent(qItem.path, qItem.json, false)) {
             if (xSemaphoreTake(netMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
               offlineQueue.pop();
               xSemaphoreGive(netMutex);
             }
           }
+          flushPendingLive();
         }
       }
 
-      // 4. Poll active experiment periodically when no urgent live change is waiting
-      if (!hasUrgentLivePending() &&
+      // 4. Poll active experiment periodically only while stream is quiet
+      if (liveQuiet && !hasPendingLiveOrUrgent(false) &&
           ((uint32_t)(nowMs - lastExperimentPollMs) >= EXPERIMENT_POLL_INTERVAL_MS || lastExperimentPollMs == 0)) {
         lastExperimentPollMs = nowMs;
         pollActiveExperiment();
       }
     }
 
-    // Wake immediately (<1ms) when Core 1 submits a change, or wake every 100ms for maintenance
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
   }
 }
 
@@ -419,7 +586,7 @@ void networkInit() {
   netMutex = xSemaphoreCreateMutex();
 
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // Disable Wi-Fi modem sleep for low-latency realtime pushes
+  WiFi.setSleep(false);
   WiFi.setAutoReconnect(false);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   wifiConnecting = true;
